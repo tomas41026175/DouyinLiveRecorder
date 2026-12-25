@@ -3330,9 +3330,7 @@ _live_watch = _live_view.WatchRegistry() if _live_view is not None else None
 
 def _douyin_cookie():
     try:
-        txt = APP_CONFIG.read_text(encoding="utf-8-sig")
-        m = re.search(r"^抖音cookie\s*=\s*(.*)$", txt, re.MULTILINE)
-        return m.group(1).strip() if m else ""
+        return _config_get_raw(_config_read_text() or "", "抖音cookie") or ""
     except Exception:
         return ""
 
@@ -3679,31 +3677,17 @@ _dm_roomid_cache = {}   # web_rid -> (room_id, ts)
 
 def _resolve_douyin_room_id(url):
     """Fetch the numeric Douyin room id for the IM websocket. Cached 5 min.
-    Uses the recorder's own spider so signing stays consistent. Returns None on
-    non-Douyin or failure."""
+    Same lookup as /api/live/source (config cookie first, then without).
+    Returns None on non-Douyin or failure."""
     if "douyin.com" not in url:
         return None
     now = time.time()
     hit = _dm_roomid_cache.get(url)
     if hit and now - hit[1] < 300:
         return hit[0]
-    rid = None
     try:
-        import asyncio
-        from src import spider
-        # read cookie from config.ini if present
-        cookie = ""
-        try:
-            txt = APP_CONFIG.read_text(encoding="utf-8-sig")
-            m = re.search(r"^抖音cookie\s*=\s*(.*)$", txt, re.MULTILINE)
-            if m:
-                cookie = m.group(1).strip()
-        except Exception:
-            pass
-        data = asyncio.run(spider.get_douyin_web_stream_data(url=url, cookies=cookie))
-        rid = data.get("id_str") or data.get("room_id") or None
-        if rid:
-            rid = str(rid)
+        target, room, _ = _live_fetch(url)
+        rid = _live_view.summarize_room(target, room)["roomId"]
     except Exception:
         rid = None
     _dm_roomid_cache[url] = (rid, now)
@@ -3732,18 +3716,9 @@ def _active_douyin_streamers():
 
 def _start_danmaku_coordinator():
     store = _danmaku_store.get_store(DANMAKU_DB)
-
-    def _cookies():
-        try:
-            txt = APP_CONFIG.read_text(encoding="utf-8-sig")
-            m = re.search(r"^抖音cookie\s*=\s*(.*)$", txt, re.MULTILINE)
-            return m.group(1).strip() if m else ""
-        except Exception:
-            return ""
-
     _danmaku_capture.start_coordinator(
         get_active_douyin=_active_douyin_streamers,
-        store=store, get_cookies=_cookies,
+        store=store, get_cookies=_douyin_cookie,
         resolve_room_id=_resolve_douyin_room_id, poll_seconds=30)
 
 
