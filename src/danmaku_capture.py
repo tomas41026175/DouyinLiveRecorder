@@ -32,6 +32,7 @@ import struct
 import threading
 import time
 import urllib.parse
+import urllib.request
 from base64 import b64encode
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -394,6 +395,19 @@ def _generate_ws_signature(query: str) -> Optional[str]:
         return None
 
 
+def _with_ttwid(cookies: str) -> str:
+    """彈幕 websocket 的 Cookie 沒有 ttwid（訪客識別碼），抖音就不升級連線、回 200 空內容（2026-12-25 實測）。
+    設定檔的 cookie 沒帶時，跟瀏覽器一樣開直播首頁拿一個，不用登入。"""
+    if "ttwid=" in cookies:
+        return cookies
+    req = urllib.request.Request("https://live.douyin.com/", headers={"User-Agent": _UA})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        for c in r.headers.get_all("Set-Cookie") or []:
+            if c.startswith("ttwid="):
+                return "; ".join(filter(None, [cookies, c.split(";", 1)[0]]))
+    raise ConnectionError("抖音直播首頁沒有發 ttwid")
+
+
 class DouyinDanmakuClient(threading.Thread):
     def __init__(self, url: str, room_id: str, anchor_name: str,
                  store, cookies: str = "", on_msg: Optional[Callable] = None):
@@ -458,11 +472,10 @@ class DouyinDanmakuClient(threading.Thread):
             "User-Agent": _UA,
             "Origin": "https://live.douyin.com",
         }
-        if self.cookies:
-            headers["Cookie"] = self.cookies
         ws = _WS("webcast100-ws-web-lq.douyin.com", 443, self._ws_url(), headers)
         connected_at = None
         try:
+            ws.headers["Cookie"] = _with_ttwid(self.cookies)
             ws.connect()
             self.connected = True
             connected_at = time.time()
@@ -575,6 +588,8 @@ def start_coordinator(get_active_douyin: Callable[[], List[Dict[str, Any]]],
                     rid = a.get("room_id") or _extract_room_id(url, resolve_room_id)
                     if rid:
                         want[url] = (rid, a.get("anchor_name", ""))
+                    else:
+                        _last_error = f"{a.get('anchor_name') or url}: 查不到直播間編號"
                 with _lock:
                     have = set(_workers.keys())
                 # start new

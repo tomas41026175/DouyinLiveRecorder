@@ -3,6 +3,11 @@
 本 fork（上游 ihmily/DouyinLiveRecorder v4.0.7 + 自訂層）的變更紀錄，格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)。
 本 fork 沒有打版本 tag，依合併日期（PR 編號）記錄；2026-09 以前的自訂功能見 `PROJECT_STATUS.md`、`ROADMAP.md`。
 
+## 2026-12-25
+
+### 修正
+- 抖音彈幕從 2026-10-19 起連不上，workbench 看直播一直「連線中」：`_douyin_cookie()` 改用 `_config_get_raw()`（只看同一行，留空不再抓到下一行），三處各讀一次 cookie 收成這一支；`_resolve_douyin_room_id()` 改走 `_live_fetch()`（先帶 cookie、失敗再不帶）；`danmaku_capture._with_ttwid()` 在 cookie 沒有 `ttwid` 時跟抖音直播首頁拿一個訪客的；查不到直播間編號時寫進 `last_error`，不再什麼都不說（`tests/test_danmaku_connect.py`）
+
 ## 2026-11-05
 
 ### 修正
