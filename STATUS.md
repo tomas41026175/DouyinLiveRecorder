@@ -14,6 +14,7 @@
 
 ## 目前進度
 
+- 2026-12-27：每位主播可以設「最多錄幾場」（workbench#1015）：主播編輯視窗多一格，從設定那刻起算，錄滿（最後一場錄完）就自動停用監控；錄滿的不會隔天自動恢復，改大或清空就恢復。主播清單看得到「已錄/上限」。只動 Web UI（`web_ui.py`、`web_static/index.html`、新 `src/session_quota.py`），重啟 web_ui 即生效，不用重建 exe
 - 2026-12-25：抖音彈幕從 10-19 起沒有新資料、workbench 看直播一直「連線中」。兩個原因：設定檔的「抖音cookie」留空時，程式把下一行「快手cookie =」當成 cookie 去查直播間編號，抖音回空的；彈幕 websocket 沒帶 `ttwid`（訪客識別碼），抖音不升級連線。改成：留空就當沒設；查編號走 `/api/live/source` 同一條路（先帶 cookie、失敗再不帶）；cookie 沒有 `ttwid` 時跟抖音直播首頁拿一個訪客的，不用登入；查不到編號會寫進控制台「彈幕」分頁的狀態。只動 Web UI（`web_ui.py`、`src/danmaku_capture.py`），重啟 web_ui 即生效，不用重建 exe
 - 2026-11-06：臨時錄製 API（workbench 看直播的「錄製」按鈕）：`POST /api/live/record/start`、`/<id>/heartbeat`、`/<id>/stop`、`GET /api/live/record`。錄現在看的這一場、不加入監控清單（不碰 URL_config.ini、不經過錄影 exe）；web_ui 直接起 ffmpeg `-c copy` 錄原畫 FLV，30 秒沒心跳（離開頁面、換主播）自動停，停止後轉 mp4 存到 `<直播保存路径>/手動錄製/<主播>/`；同時最多 3 場、每場最長 6 小時；ffmpeg 掛在 Job Object 上，web_ui 結束時一起結束。只動 Web UI
 - 2026-11-05：主播名結尾逗號讓錄影程式讀錯 `URL_config.ini` 那一行、那位主播沒在錄（workbench#107，也是 #56「容量顯示 0」的原因）→ web_ui 存檔時把主播名的半形／全形逗號換成底線，主播管理對名稱含逗號的行標警告＋「改名」捷徑；現有那一行要在網頁改名（或直接按儲存）一次，並確認「啟用」打開（錄影程式讀錯時會在那行前面加 `#` 停用它）。只動 Web UI（`web_ui.py`、`web_static/index.html`、`src/url_config_line.py`），重啟 web_ui 即生效，不用重建 exe

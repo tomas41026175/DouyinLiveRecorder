@@ -1112,6 +1112,12 @@
         <div class="hint" id="f-max-est" style="color:var(--accent)"></div>
       </div>
       <div class="field">
+        <label>最多錄幾場</label>
+        <input type="number" id="f-max-sessions" min="0" placeholder="不填 = 不限">
+        <div class="hint">從設定這刻起算，錄滿就停用監控（不會切掉正在錄的那場）；改大或清空就恢復</div>
+        <div class="hint" id="f-sessions-done"></div>
+      </div>
+      <div class="field">
         <label>達上限後自動恢復時間（分鐘）</label>
         <input type="number" id="f-cool-min" min="0" placeholder="不填 = 隔天 00:00 自動恢復">
         <div class="hint">留空或 0 → 達上限後停用，<b>隔天自動重置</b>；填數字 → 過這麼久就自動恢復</div>
@@ -3269,6 +3275,7 @@ function renderStreamers() {
   tb.innerHTML = list.map(e => {
     let statusPill;
     if (e.is_recording) statusPill = '<span class="pill live">● LIVE</span>';
+    else if (e.disabled_by_limit && e.disabled_reason === 'max_sessions_reached') statusPill = '<span class="pill cool" title="已錄滿設定的場數；編輯主播改大或清空「最多錄幾場」就恢復">錄滿</span>';
     else if (e.disabled_by_limit) statusPill = '<span class="pill cool">冷卻中</span>';
     else if (e.enabled) statusPill = '<span class="pill off">監測中</span>';
     else statusPill = '<span class="pill off">停用</span>';
@@ -3290,7 +3297,7 @@ function renderStreamers() {
       <td>${e.max_session_minutes ? e.max_session_minutes + ' 分' : '<span style="color:var(--muted)">無限</span>'}</td>
       <td>${e.cooldown_minutes ? e.cooldown_minutes + ' 分' : '<span style="color:var(--muted)">—</span>'}</td>
       <td>${fmtSec(e.total_sec)}</td>
-      <td>${e.sessions||0}</td>
+      <td>${e.sessions||0}${e.max_sessions ? `<div title="最多錄幾場：從設定那刻起已錄 / 上限" style="font-size:11px; color:var(--muted)">上限 ${e.sessions_recorded||0}/${e.max_sessions}</div>` : ''}</td>
       <td title="${esc(e.folder_path||'')}">${fmtBytes(e.disk_bytes)}${shareCellHtml(e.url)}</td>
       <td>${statusPill}</td>
       <td>
@@ -3367,13 +3374,14 @@ let editingLineNo = null;
 function openCreate() {
   editingLineNo = null;
   setText('modal-title', '新增主播');
-  ['f-url','f-anchor','f-note','f-quality','f-max-min','f-cool-min']
+  ['f-url','f-anchor','f-note','f-quality','f-max-min','f-cool-min','f-max-sessions']
     .forEach(id => document.getElementById(id).value = '');
   // 預先填好抖音網址前綴，只需要接著打抖音號；游標放在字串結尾方便直接輸入。
   const DOUYIN_URL_PREFIX = 'https://live.douyin.com/';
   document.getElementById('f-url').value = DOUYIN_URL_PREFIX;
   document.getElementById('f-enabled').checked = true;
   document.getElementById('f-priority').checked = false;
+  setText('f-sessions-done', '');
   document.getElementById('modal-mask').classList.add('open');
   setTimeout(() => {
     const el = document.getElementById('f-url');
@@ -3392,6 +3400,8 @@ function openEdit(line_no) {
   document.getElementById('f-enabled').checked = e.enabled;
   document.getElementById('f-max-min').value = e.max_session_minutes || '';
   document.getElementById('f-cool-min').value = e.cooldown_minutes || '';
+  document.getElementById('f-max-sessions').value = e.max_sessions || '';
+  setText('f-sessions-done', e.max_sessions ? `目前已錄 ${e.sessions_recorded || 0} / ${e.max_sessions} 場` : '');
   document.getElementById('f-priority').checked = !!e.priority;
   document.getElementById('modal-mask').classList.add('open');
   updateLimitEstimate();
@@ -3426,6 +3436,7 @@ function closeModal() { document.getElementById('modal-mask').classList.remove('
 async function saveModal() {
   const maxMin = document.getElementById('f-max-min').value;
   const coolMin = document.getElementById('f-cool-min').value;
+  const maxSessions = document.getElementById('f-max-sessions').value;
   const payload = {
     url: document.getElementById('f-url').value.trim(),
     anchor_name: document.getElementById('f-anchor').value.trim(),
@@ -3437,6 +3448,8 @@ async function saveModal() {
     // 修正：原本留空送 null，後端把 null 當「不變更」，導致清不掉舊值
     cooldown_minutes: coolMin === '' ? 0 : (parseInt(coolMin) || 0),
     priority: document.getElementById('f-priority').checked,
+    // 最多錄幾場：留空或 0 → 送 0，後端清除（不限）
+    max_sessions: maxSessions === '' ? 0 : (parseInt(maxSessions) || 0),
   };
   if (!payload.url) { toast('URL 必填', true); return; }
   try {

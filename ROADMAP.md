@@ -67,6 +67,10 @@
 
 **✅ 主播名含逗號不再讓錄影程式讀錯那一行** — web_ui 存檔時把主播名的半形／全形逗號換成底線；主播管理對既有的壞行標警告＋「改名」捷徑（workbench#107）。純邏輯 `src/url_config_line.py`；不動 `main.py`
 
+### ✅ 已完成（2026-12-27）— 每位主播最多錄幾場（workbench#1015）
+
+**✅ 最多錄幾場** — 主播編輯視窗設定場數上限，錄滿自動停用監控（不走每日重置），改大或清空恢復；`/api/streamers` 多回 `max_sessions`、`sessions_recorded`、`disabled_reason`。純邏輯 `src/session_quota.py`；不動 `main.py`
+
 ### ✅ 已完成（2026-11-06）— 臨時錄製（workbench 看直播）
 
 **✅ `/api/live/record/*`** — 錄現在看的這一場、不加入監控清單；心跳逾時（離開頁面）自動停、停止後轉 mp4。純邏輯 `src/adhoc_record.py`

@@ -3,6 +3,11 @@
 本 fork（上游 ihmily/DouyinLiveRecorder v4.0.7 + 自訂層）的變更紀錄，格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)。
 本 fork 沒有打版本 tag，依合併日期（PR 編號）記錄；2026-09 以前的自訂功能見 `PROJECT_STATUS.md`、`ROADMAP.md`。
 
+## 2026-12-27
+
+### 新增
+- 每位主播最多錄幾場（workbench#1015）：`streamer_limits.json` 多 `max_sessions`／`sessions_since`；錄滿而且最後一場結束 30 分鐘後停用監控（原因 `max_sessions_reached`，不走每日重置／冷卻），改大或清空立刻恢復；新增／編輯主播與 `PUT /api/limits` 收 `max_sessions`，`/api/streamers` 多回 `max_sessions`、`sessions_recorded`、`disabled_reason`；主播管理表與編輯視窗顯示。純邏輯 `src/session_quota.py`（`tests/test_session_quota.py`、`tests/test_session_quota_web.py`）。不動 `main.py`、不用重建 exe
+
 ## 2026-12-25
 
 ### 修正

@@ -153,6 +153,13 @@
 - 修法（只動 web_ui，`main.py` 不改）：`entry_to_line` 移到 `src/url_config_line.py`，寫檔時把主播名的半形／全形逗號換成底線（新增、編輯改名、啟用切換、批量、Discord 新增都經過它；模組載不到時 web_ui 用同規則退路）；`/api/streamers` 多回 `name_has_comma`，主播管理在名稱下標「⚠ 這位主播名稱含逗號，錄影程式會讀錯；請改名一次」＋「改名」按鈕（開編輯視窗）。
 - 既有的壞行不會自動改：在網頁改名（或打開編輯直接儲存）一次即可。注意 `main.py` 把讀錯的網址當「未知链接」，會在那行前面加 `#`（約 2279 行），所以那位主播多半已顯示「停用」，儲存時要勾「啟用」（或直接打開啟用開關，切換也會順便修好名稱）；儲存後名稱的逗號變底線，資料夾名不受影響（`clean_name` 會去掉頭尾底線）。測試：`tests/test_url_config_line.py`（13 項，照抄 `main.py` 的切法驗證寫出的行）。
 
+### 2.20 每位主播最多錄幾場（2026-12-27，workbench#1015）
+
+- 使用者：「有些我只想錄幾場」。`streamer_limits.json` 每位主播多 `max_sessions`（上限）與 `sessions_since`（第一次設定的時間，改上限沿用、清空一起刪）。
+- 背景檢查（`_enforce_limits_once`，每 15 秒）：`recording_sessions` 裡 `sessions_since` 之後的場次，斷線重連（前一列結束後 30 分鐘內又開始）算同一場；錄滿而且最後一場結束超過 30 分鐘才 `set_enabled(False)`，原因 `max_sessions_reached`，不切掉正在錄的那場。這個原因**不走**每日重置／冷卻：改上限（比已錄大）或清空時 `_maybe_resume_quota()` 立刻恢復。
+- API：新增／編輯主播、`PUT /api/limits` 收 `max_sessions`（0／空＝清除）；`/api/streamers` 多回 `max_sessions`、`sessions_recorded`、`disabled_reason`。主播管理表「場次」欄多一行「上限 已錄/上限」，狀態「錄滿」。
+- 只動 Web UI（`web_ui.py`、`web_static/index.html`、新 `src/session_quota.py`），重啟 web_ui 即生效，不用重建 exe。測試：`tests/test_session_quota.py`（純邏輯 19 項）、`tests/test_session_quota_web.py`（假 flask 載 web_ui，驗停用／不每日重置／改大清空恢復／從別處打開會重新判斷，5 項）。
+
 ### 2.19 臨時錄製（2026-11-06）
 
 - workbench 看直播的「錄製」按鈕：錄現在看的這一場，不加入監控清單（不碰 URL_config.ini、不經過錄影 exe），只動 Web UI。
