@@ -39,6 +39,7 @@ class QuotaWebTests(unittest.TestCase):
             ("set_enabled", fake_set_enabled),
             ("_quota_sessions", lambda url, since: list(self.rows)),
             ("active_sessions", lambda: []),
+            ("list_entries", lambda: [{"url": u, "enabled": v} for u, v in self.enabled.items()]),
         ):
             p = mock.patch.object(w, target, value)
             p.start()
@@ -69,6 +70,19 @@ class QuotaWebTests(unittest.TestCase):
         w.save_limits(data)
         w._enforce_limits_once()
         self.assertFalse(self.enabled[URL])
+
+    def test_enabled_elsewhere_is_rechecked_and_disabled_again(self):
+        w = self.web_ui
+        self._limit_since(1)
+        self.rows = [(self._ago(3), self._ago(2))]
+        w._enforce_limits_once()
+        self.assertFalse(self.enabled[URL])
+        self.enabled[URL] = True                 # Discord／批量／直接改檔打開，_state 沒清
+        w._enforce_limits_once()                 # 這一輪清掉原因
+        self.assertNotIn(URL, w.load_limits()["_state"])
+        w._enforce_limits_once()                 # 下一輪照場數：還是滿的 → 再停用
+        self.assertFalse(self.enabled[URL])
+        self.assertEqual(w.load_limits()["_state"][URL]["reason"], "max_sessions_reached")
 
     def test_still_recording_is_not_cut(self):
         w = self.web_ui

@@ -158,7 +158,7 @@
 - 使用者：「有些我只想錄幾場」。`streamer_limits.json` 每位主播多 `max_sessions`（上限）與 `sessions_since`（第一次設定的時間，改上限沿用、清空一起刪）。
 - 背景檢查（`_enforce_limits_once`，每 15 秒）：`recording_sessions` 裡 `sessions_since` 之後的場次，斷線重連（前一列結束後 30 分鐘內又開始）算同一場；錄滿而且最後一場結束超過 30 分鐘才 `set_enabled(False)`，原因 `max_sessions_reached`，不切掉正在錄的那場。這個原因**不走**每日重置／冷卻：改上限（比已錄大）或清空時 `_maybe_resume_quota()` 立刻恢復。
 - API：新增／編輯主播、`PUT /api/limits` 收 `max_sessions`（0／空＝清除）；`/api/streamers` 多回 `max_sessions`、`sessions_recorded`、`disabled_reason`。主播管理表「場次」欄多一行「上限 已錄/上限」，狀態「錄滿」。
-- 只動 Web UI（`web_ui.py`、`web_static/index.html`、新 `src/session_quota.py`），重啟 web_ui 即生效，不用重建 exe。測試：`tests/test_session_quota.py`（純邏輯 19 項）、`tests/test_session_quota_web.py`（假 flask 載 web_ui，驗停用／不每日重置／改大清空恢復，4 項）。
+- 只動 Web UI（`web_ui.py`、`web_static/index.html`、新 `src/session_quota.py`），重啟 web_ui 即生效，不用重建 exe。測試：`tests/test_session_quota.py`（純邏輯 19 項）、`tests/test_session_quota_web.py`（假 flask 載 web_ui，驗停用／不每日重置／改大清空恢復／從別處打開會重新判斷，5 項）。
 
 ### 2.19 臨時錄製（2026-11-06）
 

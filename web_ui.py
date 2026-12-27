@@ -1609,10 +1609,16 @@ def _enforce_limits_once():
                                          _quota_sessions(url, since), since, now):
                     if set_enabled(url, False, reason=_quota.REASON):
                         mark_disabled_by_limit(url, _quota.REASON)
+        enabled_now = None
         for url, info in list(state.items()):
             if _quota is not None and info.get("reason") == _quota.REASON:
                 # 錄滿停用的不走每日重置／冷卻：改上限或清除才恢復
-                _maybe_resume_quota(url)
+                if not _maybe_resume_quota(url):
+                    if enabled_now is None:
+                        enabled_now = {e["url"] for e in list_entries() if e["enabled"]}
+                    if url in enabled_now:
+                        # 從別的地方（Discord、批量、直接改檔）打開了：清掉原因，下一輪照場數重新判斷
+                        clear_disabled_state(url)
                 continue
             try:
                 disabled_at = datetime.fromisoformat(info["disabled_at"])
@@ -1842,12 +1848,17 @@ def api_streamers_update(line_no):
         current = parse_entry(lines[line_no])
         if current is None:
             return jsonify({"error": "not a valid streamer line"}), 400
+        was_enabled = current["enabled"]
         for k in ("enabled", "quality", "url", "anchor_name"):
             if k in body:
                 current[k] = body[k]
         lines[line_no] = entry_to_line(current)
         _write_lines(lines)
         url = current["url"]
+    if current["enabled"] and not was_enabled:
+        # 在編輯視窗手動打開啟用＝同「啟用」開關：清掉停用原因（不然場數上限那筆卡在 _state，
+        # 背景檢查跳過它、也不會再停用；workbench#1015 驗收時發現）
+        clear_disabled_state(url)
     if "max_session_minutes" in body:
         set_limit(url, max_session_minutes=body["max_session_minutes"])
     if "cooldown_minutes" in body:
