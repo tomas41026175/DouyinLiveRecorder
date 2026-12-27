@@ -75,6 +75,12 @@ except Exception as _e:
     print(f"[web_ui] streamer_stats import failed: {type(_e).__name__}: {_e}")
 
 try:
+    from src import session_quota as _quota
+except Exception as _e:
+    _quota = None
+    print(f"[web_ui] session_quota import failed: {type(_e).__name__}: {_e}")
+
+try:
     from src import disk_share as _diskshare
 except Exception as _e:
     _diskshare = None
@@ -949,10 +955,14 @@ def get_limit(url):
 
 
 def set_limit(url, max_session_minutes=None, cooldown_minutes=None, note=None,
-              priority=None):
+              priority=None, max_sessions=None):
     with _limits_lock:
         data = load_limits()
         entry = data.get(url) or {}
+        if max_sessions is not None and _quota is not None:
+            # 最多錄幾場（workbench#1015）：0／空＝清除；第一次設定才記起算時間
+            entry = _quota.apply_max_sessions(
+                entry, max_sessions, datetime.now().isoformat(timespec="seconds"))
         if max_session_minutes is not None:
             if int(max_session_minutes) <= 0:
                 entry.pop("max_session_minutes", None)
@@ -981,6 +991,40 @@ def set_limit(url, max_session_minutes=None, cooldown_minutes=None, note=None,
         else:
             data.pop(url, None)
         save_limits(data)
+    if max_sessions is not None:
+        _maybe_resume_quota(url)
+
+
+def _quota_sessions(url, since):
+    """這位主播 since 之後的 (start_time, end_time) 列；沒設起算時間回空。"""
+    if not since:
+        return []
+    return _db_query(
+        "SELECT start_time, end_time FROM recording_sessions "
+        "WHERE live_url = ? AND start_time >= ?", (url, since))
+
+
+def quota_recorded(url, lim):
+    """設了最多錄幾場的，回已錄場數；沒設回 None。"""
+    if _quota is None or not (lim or {}).get("max_sessions"):
+        return None
+    since = lim.get("sessions_since")
+    return _quota.count_shows(_quota_sessions(url, since), since)
+
+
+def _maybe_resume_quota(url):
+    """被場數上限停用的，上限清掉或改得比已錄場數大 → 恢復監控。"""
+    if _quota is None:
+        return False
+    data = load_limits()
+    info = data.get("_state", {}).get(url) or {}
+    lim = data.get(url) or {}
+    recorded = quota_recorded(url, lim) or 0
+    if not _quota.should_resume(info.get("reason"), lim.get("max_sessions"), recorded):
+        return False
+    set_enabled(url, True, reason="max_sessions_changed")
+    clear_disabled_state(url)
+    return True
 
 
 def mark_disabled_by_limit(url, reason):
@@ -1553,7 +1597,23 @@ def _enforce_limits_once():
         state = data.get("_state", {})
         now = datetime.now()
         today = now.date()
+        if _quota is not None:
+            # 最多錄幾場：錄滿、最後一場也結束了 → 停用（workbench#1015）
+            for url, lim in list(data.items()):
+                if url == "_state" or not isinstance(lim, dict) or url in state:
+                    continue
+                if not lim.get("max_sessions"):
+                    continue
+                since = lim.get("sessions_since")
+                if _quota.should_disable(lim["max_sessions"],
+                                         _quota_sessions(url, since), since, now):
+                    if set_enabled(url, False, reason=_quota.REASON):
+                        mark_disabled_by_limit(url, _quota.REASON)
         for url, info in list(state.items()):
+            if _quota is not None and info.get("reason") == _quota.REASON:
+                # 錄滿停用的不走每日重置／冷卻：改上限或清除才恢復
+                _maybe_resume_quota(url)
+                continue
             try:
                 disabled_at = datetime.fromisoformat(info["disabled_at"])
             except Exception:
@@ -1718,6 +1778,10 @@ def api_streamers_list():
                     "last_recorded_at": last_recorded_at,
                     "is_recording": e["url"] in active_urls,
                     "max_session_minutes": lim.get("max_session_minutes"),
+                    # 最多錄幾場（workbench#1015）：沒設＝null；已錄場數從設定那刻起算
+                    "max_sessions": lim.get("max_sessions"),
+                    "sessions_recorded": quota_recorded(e["url"], lim),
+                    "disabled_reason": (state.get(e["url"]) or {}).get("reason"),
                     # No default injected: unset -> null -> UI shows "—" (empty).
                     "cooldown_minutes": lim.get("cooldown_minutes"),
                     "priority": bool(lim.get("priority")),
@@ -1759,6 +1823,8 @@ def api_streamers_create():
         _write_lines(lines)
     if body.get("max_session_minutes"):
         set_limit(url, max_session_minutes=body["max_session_minutes"])
+    if body.get("max_sessions"):
+        set_limit(url, max_sessions=body["max_sessions"])
     if body.get("note"):
         set_limit(url, note=body["note"])
     if body.get("priority"):
@@ -1786,6 +1852,8 @@ def api_streamers_update(line_no):
         set_limit(url, max_session_minutes=body["max_session_minutes"])
     if "cooldown_minutes" in body:
         set_limit(url, cooldown_minutes=body["cooldown_minutes"])
+    if "max_sessions" in body:
+        set_limit(url, max_sessions=body["max_sessions"] or 0)
     if "note" in body:
         set_limit(url, note=body["note"])
     if "priority" in body:
@@ -1896,7 +1964,8 @@ def api_limits_set():
               max_session_minutes=body.get("max_session_minutes"),
               cooldown_minutes=body.get("cooldown_minutes"),
               note=body.get("note"),
-              priority=body.get("priority"))
+              priority=body.get("priority"),
+              max_sessions=body.get("max_sessions"))
     return jsonify({"ok": True})
 
 
