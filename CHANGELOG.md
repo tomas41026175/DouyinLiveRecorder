@@ -3,6 +3,11 @@
 本 fork（上游 ihmily/DouyinLiveRecorder v4.0.7 + 自訂層）的變更紀錄，格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)。
 本 fork 沒有打版本 tag，依合併日期（PR 編號）記錄；2026-09 以前的自訂功能見 `PROJECT_STATUS.md`、`ROADMAP.md`。
 
+## 2027-01-02
+
+### 修正
+- 「重啟錄影程式」不再跳出主控台視窗：錄影 exe 還是有自己的主控台（沒有會馬上結束），只是不顯示（`web_ui._own_hidden_console_kw()`、`tests/test_hidden_console.py`）
+
 ## 2026-12-25
 
 ### 修正

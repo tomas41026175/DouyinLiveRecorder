@@ -180,14 +180,25 @@ except Exception as _e:
 # without CREATE_NO_WINDOW has nothing to attach to and pops a brand-new,
 # instantly-closing console instead — the "flash and disappear" symptom.
 # Every short-lived helper subprocess (tasklist/taskkill probes) must use
-# this. The one exception is the recorder respawn in api_recorder_restart(),
-# which intentionally uses CREATE_NEW_CONSOLE — DouyinLiveRecorder.exe is a
-# console app and needs a real console to run.
+# this. The one exception is the recorder respawn in api_recorder_restart():
+# DouyinLiveRecorder.exe is a console app and needs a real console to run, so it
+# gets its own one, hidden (_own_hidden_console_kw).
 # ---------------------------------------------------------------------------
 def _hidden_kw() -> dict:
     if os.name == "nt":
         return {"creationflags": 0x08000000}  # CREATE_NO_WINDOW
     return {}
+
+
+def _own_hidden_console_kw() -> dict:
+    """自己的主控台、但不顯示視窗：CREATE_NEW_CONSOLE | CREATE_NEW_PROCESS_GROUP 加 SW_HIDE。"""
+    if os.name != "nt":
+        return {}
+    import subprocess
+    si = subprocess.STARTUPINFO()
+    si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    si.wShowWindow = subprocess.SW_HIDE
+    return {"creationflags": subprocess.CREATE_NEW_CONSOLE | subprocess.CREATE_NEW_PROCESS_GROUP, "startupinfo": si}
 
 
 # ---------------------------------------------------------------------------
@@ -3244,15 +3255,9 @@ def api_recorder_restart():
         # a fresh scan of the currently-enabled URLs.
 
         # Step 3: spawn fresh recorder
-        # CREATE_NEW_CONSOLE → recorder gets its own console window (it's a
-        # console app and needs one to function).
-        # DETACHED + NEW_GROUP would make it invisible AND console-less,
-        # which makes the recorder exit immediately on startup.
-        CREATE_NEW_CONSOLE = 0x00000010
-        NEW_GROUP = 0x00000200
-        proc = subprocess.Popen(
-            [str(exe)], cwd=str(ROOT),
-            creationflags=CREATE_NEW_CONSOLE | NEW_GROUP, close_fds=True)
+        # The recorder is a console app: DETACHED would leave it console-less,
+        # which makes it exit immediately on startup. Give it its own console, hidden.
+        proc = subprocess.Popen([str(exe)], cwd=str(ROOT), close_fds=True, **_own_hidden_console_kw())
         result["steps"].append(f"spawned new recorder (pid {proc.pid})")
         result["pid"] = proc.pid
         result["was_running"] = was_running
