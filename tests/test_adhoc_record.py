@@ -41,13 +41,24 @@ class PureTests(unittest.TestCase):
         self.assertEqual(ar.remux_cmd("ffmpeg", Path("d/o.ts"))[-1], str(Path("d/o.mp4")))
 
 
+class ReconnectTests(unittest.TestCase):
+    def test_only_a_clear_answer_counts_as_over(self):
+        self.assertEqual(ar.stream_state({"status": 2, "stream_url": {"x": 1}}), "live")
+        self.assertEqual(ar.stream_state({"status": 4}), "over")
+        for unread in (None, {}, {"anchor_name": ""}, {"status": 2}):
+            self.assertEqual(ar.stream_state(unread), "unknown")
+
+    def test_phone_may_lose_signal_for_minutes(self):
+        self.assertGreaterEqual(ar.HEARTBEAT_TIMEOUT, 300)
+
+
 class RegistryTests(unittest.TestCase):
     def setUp(self):
         self.now = 1000.0
         self.procs, self.stopped = [], []
         def spawn(cmd):
             p = FakeProc(); self.procs.append(p); return p
-        self.reg = ar.AdhocRegistry(spawn, lambda p: self.stopped.append(p), clock=lambda: self.now, max_active=2, timeout=30)
+        self.reg = ar.AdhocRegistry(spawn, lambda p: self.stopped.append(p), clock=lambda: self.now, max_active=2, timeout=30, max_seconds=3600, reconnect_for=300)
 
     def start(self, url):
         return self.reg.start(url, "A", ["ffmpeg"], Path(f"{url[-1]}.ts"))
@@ -81,11 +92,47 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual([(e["id"], e["reason"]) for e in ended], [(r["id"], "left")])
         self.assertEqual(self.stopped, [self.procs[0]])
 
-    def test_ffmpeg_exit_is_stream_ended(self):
+    def test_lost_stream_waits_and_continues_in_a_new_file(self):
+        """斷流＝先接回去，不是結束：同一筆錄製換一個檔接著錄，前一段照樣轉檔。"""
         r = self.start("https://live.douyin.com/1")
         self.procs[0].code = 1
-        self.assertEqual(self.reg.heartbeat(r["id"])["reason"], "stream_ended")
-        self.assertEqual(self.stopped, [])
+        beat = self.reg.heartbeat(r["id"])
+        self.assertEqual((beat["state"], beat["reconnecting"]), ("recording", True))
+        self.now += 10
+        self.assertEqual([x["id"] for x in self.reg.due_reconnect()], [r["id"]])
+        self.assertEqual(self.reg.due_reconnect(), [])  # 每 10 秒一次，不連打
+        self.assertTrue(self.reg.reconnected(r["id"], ["ffmpeg"], Path("1b.ts")))
+        beat = self.reg.heartbeat(r["id"])
+        self.assertEqual((beat["id"], beat["file"], beat["reconnecting"], beat["elapsedSec"]), (r["id"], "1b.ts", False, 10))
+        self.assertEqual([d["file"] for d in self.reg.drain_finished()], ["1.ts"])
+        self.reg.stop(r["id"])
+        self.assertEqual([d["file"] for d in self.reg.drain_finished()], ["1b.ts"])
+
+    def test_gives_up_when_stream_is_over_or_too_long(self):
+        a, b = self.start("https://live.douyin.com/1"), self.start("https://live.douyin.com/2")
+        for p in self.procs:
+            p.code = 1
+        self.reg.reap()
+        self.assertEqual(self.reg.give_up(a["id"])["reason"], "stream_ended")
+        for _ in range(16):
+            self.now += 20
+            self.reg.heartbeat(b["id"])
+        self.assertEqual(self.reg.heartbeat(b["id"])["reason"], "stream_ended")
+
+    def test_max_length_is_the_end_not_a_lost_stream(self):
+        r = self.start("https://live.douyin.com/1")
+        self.now += 3600
+        self.procs[0].code = 0
+        self.assertEqual(self.reg.heartbeat(r["id"])["state"], "ended")
+        self.assertEqual(self.reg.seconds_left(r["id"]), 0)
+
+    def test_stop_while_reconnecting_does_not_come_back(self):
+        r = self.start("https://live.douyin.com/1")
+        self.procs[0].code = 1
+        self.reg.reap()
+        self.reg.stop(r["id"])
+        self.assertFalse(self.reg.reconnected(r["id"], ["ffmpeg"], Path("1b.ts")))
+        self.assertEqual(len(self.procs), 1)
 
     def test_drain_finished_once_then_forget(self):
         r = self.start("https://live.douyin.com/1")

@@ -3565,7 +3565,8 @@ _adhoc_reg = _adhoc.AdhocRegistry(_adhoc_spawn, _adhoc_stop_proc) if _adhoc is n
 
 def _adhoc_finish(item):
     """等 ffmpeg 結束（最多 15 秒，再不結束就強制），.ts 轉封裝成 .mp4；成功才刪 .ts。"""
-    proc = _adhoc_reg.proc_of(item["id"])
+    # 斷流前的那一段：它的 ffmpeg 已經結束了，proc_of 拿到的是接著錄的那個，不能等、更不能關
+    proc = None if item["reason"] == "reconnected" else _adhoc_reg.proc_of(item["id"])
     if proc is not None:
         try:
             proc.wait(timeout=15)
@@ -3598,10 +3599,38 @@ def _adhoc_finish(item):
     _adhoc_log(f"{item['anchor']}：轉 mp4 失敗，保留 {ts}")
 
 
+def _adhoc_reconnect(item):
+    """斷流的那一場接回去：還在播就換一個檔接著錄，確定關播才結束，讀不到就等下一次。"""
+    target, room, _errors = _live_fetch(item["url"])
+    state = _adhoc.stream_state(room)
+    if state == "over":
+        _adhoc_reg.give_up(item["id"])
+        _adhoc_log(f"{item['anchor']}：直播結束")
+        return
+    pick = _adhoc.best_record_url(room, _live_view._stream_data(room)) if state == "live" else None
+    ffmpeg = (_compressor.find_tool("ffmpeg", ROOT / "ffmpeg") if _compressor else None) or shutil.which("ffmpeg")
+    left = _adhoc_reg.seconds_left(item["id"])
+    if not pick or not ffmpeg or left <= 0:
+        return
+    out = _adhoc.plan_output(get_save_path(), item["anchor"], datetime.now())
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if _adhoc_reg.reconnected(item["id"], _adhoc.ffmpeg_cmd(ffmpeg, pick["url"], out, left), out):
+        _adhoc_log(f"{item['anchor']}：斷流後接著錄 {pick['quality']}/{pick['kind']} → {out}")
+
+
+def _adhoc_reconnect_quietly(item):
+    try:
+        _adhoc_reconnect(item)
+    except Exception as e:  # 沒網路、存檔的硬碟不在：下一次再試
+        _adhoc_log(f"{item['anchor']}：還接不回去：{type(e).__name__}: {e}")
+
+
 def _adhoc_watch_loop():
     while True:
         time.sleep(5)
         try:
+            for it in _adhoc_reg.due_reconnect():
+                threading.Thread(target=_adhoc_reconnect_quietly, args=(it,), daemon=True).start()
             for it in _adhoc_reg.reap():
                 _adhoc_log(f"{it['anchor']}：自動停止（{it['reason']}）")
             for it in _adhoc_reg.drain_finished():

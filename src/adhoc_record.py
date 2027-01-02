@@ -1,8 +1,10 @@
 """臨時錄製（工作檯看直播的「錄製」按鈕）的純邏輯，IO 由 web_ui 注入、可單元測試。
 
 - 錄「現在看的這一場」，不加入監控主播清單（不碰 URL_config.ini、不經過錄影 exe）。
-- 綁著頁面：前端每 10 秒送心跳，超過 HEARTBEAT_TIMEOUT 秒沒心跳（關掉頁面、換主播、手機鎖屏斷線）就自動停；
-  按停止或離開頁面時前端也會直接送停止。
+- 綁著頁面：按停止、換主播、離開頁面時前端會直接送停止；前端每 10 秒送心跳，超過 HEARTBEAT_TIMEOUT 秒沒心跳
+  （停止沒送到、手機沒電）才自動停。斷線幾分鐘再連回來，錄製還在。
+- 斷流（ffmpeg 自己結束）先接回去：每 RECONNECT_EVERY 秒重新解析一次直播間，還在播就換一個檔接著錄（同一筆錄製）；
+  確定關播、或 RECONNECT_FOR 秒都接不上才結束。這段時間 state 仍是 recording，另外帶 reconnecting=true。
 - web_ui 直接起 ffmpeg 以 -c copy 錄 FLV（沒有 FLV 才用 HLS），先寫 .ts，停止後轉封裝成 .mp4（失敗就保留 .ts）。
 - 安全上限：同時最多 MAX_ACTIVE 場、每場最長 MAX_SECONDS（ffmpeg -t）。
 """
@@ -14,7 +16,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
-HEARTBEAT_TIMEOUT = 30
+HEARTBEAT_TIMEOUT = 300
+RECONNECT_EVERY = 10
+RECONNECT_FOR = 300
 MAX_ACTIVE = 3
 MAX_SECONDS = 6 * 3600
 FOLDER = "手動錄製"
@@ -44,6 +48,16 @@ def best_record_url(room: Dict[str, Any], stream_data: Dict[str, Any]) -> Option
             if m.get(k):
                 return {"url": _https(m[k]), "quality": k, "kind": kind}
     return None
+
+
+def stream_state(room: Optional[Dict[str, Any]]) -> str:
+    """斷流之後這一場還在不在："live"／"over"／"unknown"。抖音擋下查詢時回空的或缺欄位，那不算關播。"""
+    status = (room or {}).get("status")
+    if status is None:
+        return "unknown"
+    if status != 2:
+        return "over"
+    return "live" if room.get("stream_url") else "unknown"
 
 
 def safe_name(name: str, fallback: str = "未命名") -> str:
@@ -84,14 +98,18 @@ class AdhocRegistry:
 
     def __init__(self, spawn: Callable[[List[str]], Any], stop: Callable[[Any], None],
                  clock: Callable[[], float] = time.time, max_active: int = MAX_ACTIVE,
-                 timeout: int = HEARTBEAT_TIMEOUT):
+                 timeout: int = HEARTBEAT_TIMEOUT, max_seconds: int = MAX_SECONDS,
+                 reconnect_for: int = RECONNECT_FOR):
         self._spawn = spawn
         self._stop = stop
         self._clock = clock
         self.max_active = max_active
         self.timeout = timeout
+        self.max_seconds = max_seconds
+        self.reconnect_for = reconnect_for
         self._lock = threading.Lock()
         self._items: Dict[str, Dict[str, Any]] = {}
+        self._segments: List[Dict[str, Any]] = []  # 斷流前錄好的那幾段，等著轉檔
 
     def start(self, url: str, anchor: str, cmd: List[str], out: Path) -> Dict[str, Any]:
         with self._lock:
@@ -106,7 +124,8 @@ class AdhocRegistry:
             now = self._clock()
             rid = uuid.uuid4().hex[:12]
             self._items[rid] = {"id": rid, "url": url, "anchor": anchor, "file": str(out), "proc": proc,
-                                "started": now, "seen": now, "state": "recording", "reason": None, "ended": None}
+                                "started": now, "seen": now, "state": "recording", "reason": None, "ended": None,
+                                "lost": None, "tried": now}
             return self._public(self._items[rid])
 
     def heartbeat(self, rid: str) -> Optional[Dict[str, Any]]:
@@ -128,9 +147,40 @@ class AdhocRegistry:
             return self._public(it)
 
     def reap(self) -> List[Dict[str, Any]]:
-        """心跳逾時的停掉、ffmpeg 自己結束的（斷流、到上限）標成 ended；回傳這次結束的，web_ui 拿去轉 mp4。"""
+        """心跳逾時的停掉、斷流太久接不上的與到上限的標成 ended；回傳這次結束的，web_ui 拿去轉 mp4。"""
         with self._lock:
             return self._reap_locked()
+
+    def due_reconnect(self) -> List[Dict[str, Any]]:
+        """斷流中、該再試一次的（每場 RECONNECT_EVERY 秒一次）。"""
+        with self._lock:
+            self._reap_locked()
+            now = self._clock()
+            due = [it for it in self._items.values()
+                   if it["state"] == "recording" and it["lost"] is not None and now - it["tried"] >= RECONNECT_EVERY]
+            for it in due:
+                it["tried"] = now
+            return [self._public(it) for it in due]
+
+    def seconds_left(self, rid: str) -> int:
+        with self._lock:
+            it = self._items.get(rid)
+            return max(0, int(self.max_seconds - (self._clock() - it["started"]))) if it else 0
+
+    def reconnected(self, rid: str, cmd: List[str], out: Path) -> bool:
+        """接著錄到新的檔；這段時間已經被停掉的回 False、不起 ffmpeg。"""
+        with self._lock:
+            it = self._items.get(rid)
+            if it is None or it["state"] != "recording" or it["lost"] is None:
+                return False
+            proc = self._spawn(cmd)
+            self._segments.append({**self._public(it), "reason": "reconnected"})
+            it.update(proc=proc, file=str(out), lost=None)
+            return True
+
+    def give_up(self, rid: str) -> Optional[Dict[str, Any]]:
+        """確定關播了：不用再接。"""
+        return self.stop(rid, "stream_ended")
 
     def active(self) -> List[Dict[str, Any]]:
         with self._lock:
@@ -138,9 +188,9 @@ class AdhocRegistry:
             return [self._public(it) for it in self._items.values() if it["state"] == "recording"]
 
     def drain_finished(self) -> List[Dict[str, Any]]:
-        """已結束、還沒交給轉檔的（只交一次）；結束超過 10 分鐘的紀錄移除。"""
+        """已結束、還沒交給轉檔的（只交一次），含斷流前的那幾段；結束超過 10 分鐘的紀錄移除。"""
         with self._lock:
-            out = []
+            out, self._segments = self._segments, []
             now = self._clock()
             for rid, it in list(self._items.items()):
                 if it["state"] != "recording" and not it.get("handed"):
@@ -173,7 +223,9 @@ class AdhocRegistry:
         for it in self._items.values():
             if it["state"] != "recording":
                 continue
-            if it["proc"].poll() is not None:
+            if it["proc"].poll() is not None and it["lost"] is None and now - it["started"] < self.max_seconds - 5:
+                it["lost"] = it["tried"] = now  # 斷流：先接回去（web_ui 的 watch loop）
+            if it["proc"].poll() is not None and (it["lost"] is None or now - it["lost"] > self.reconnect_for):
                 it["state"] = "ended"
                 it["reason"] = "stream_ended"
                 it["ended"] = now
@@ -187,5 +239,6 @@ class AdhocRegistry:
         end = it["ended"] if it["ended"] else self._clock()
         return {"id": it["id"], "url": it["url"], "anchor": it["anchor"], "file": it["file"],
                 "state": it["state"], "reason": it["reason"],
+                "reconnecting": it["state"] == "recording" and it["lost"] is not None,
                 "startedAt": datetime.fromtimestamp(it["started"]).isoformat(timespec="seconds"),
                 "elapsedSec": int(max(0, end - it["started"]))}
