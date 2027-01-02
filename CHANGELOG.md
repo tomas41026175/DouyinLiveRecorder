@@ -3,6 +3,11 @@
 本 fork（上游 ihmily/DouyinLiveRecorder v4.0.7 + 自訂層）的變更紀錄，格式參考 [Keep a Changelog](https://keepachangelog.com/zh-TW/1.1.0/)。
 本 fork 沒有打版本 tag，依合併日期（PR 編號）記錄；2026-09 以前的自訂功能見 `PROJECT_STATUS.md`、`ROADMAP.md`。
 
+## 2027-01-02
+
+### 修正
+- 臨時錄製斷流 15 秒或心跳斷 30 秒就結束、不會接回去：`AdhocRegistry` 多 `due_reconnect()`／`reconnected()`／`give_up()`，web_ui 的 watch loop 重新解析直播間後接著錄到新的檔，斷流前那段照樣轉 mp4；抖音擋下查詢（回空的）不算關播；心跳寬限改 300 秒（`tests/test_adhoc_record.py`）
+
 ## 2026-12-25
 
 ### 修正
