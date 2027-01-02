@@ -6,6 +6,7 @@
 ## 2027-01-02
 
 ### 修正
+- 「重啟錄影程式」不再跳出主控台視窗：錄影 exe 還是有自己的主控台（沒有會馬上結束），只是不顯示（`web_ui._own_hidden_console_kw()`、`tests/test_hidden_console.py`）
 - 臨時錄製斷流 15 秒或心跳斷 30 秒就結束、不會接回去：`AdhocRegistry` 多 `due_reconnect()`／`reconnected()`／`give_up()`，web_ui 的 watch loop 重新解析直播間後接著錄到新的檔，斷流前那段照樣轉 mp4；抖音擋下查詢（回空的）不算關播；心跳寬限改 300 秒（`tests/test_adhoc_record.py`）
 
 ## 2026-12-25
